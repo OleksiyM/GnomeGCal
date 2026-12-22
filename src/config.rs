@@ -96,6 +96,7 @@ pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# =================================
 autostart = true
 
 # Forward Google Calendar web notifications to GNOME desktop notifications
+# Note: notifications only arrive while WebView is alive (not during deep sleep).
 notifications_enabled = false
 
 [performance]
@@ -108,7 +109,7 @@ sleep_timeout_minutes = 5
 # Memory pressure ceiling for WebKit processes in MB
 memory_limit_mb = 256
 
-# Disk cache ceiling for ~/.cache/gnome-gcal/cache in MB (checked on cold start)
+# Disk cache ceiling for ~/.cache/gnome-gcal/cache in MB (checked on cold start; 0 = unlimited)
 cache_limit_mb = 150
 
 [window]
@@ -246,6 +247,12 @@ mod tests {
         let parsed: Config = toml::from_str(DEFAULT_CONFIG_TEMPLATE)
             .expect("DEFAULT_CONFIG_TEMPLATE must parse cleanly");
         assert_eq!(parsed, Config::default());
+
+        let template_val: toml::Value = toml::from_str(DEFAULT_CONFIG_TEMPLATE)
+            .expect("DEFAULT_CONFIG_TEMPLATE must parse as TOML value");
+        let default_val = toml::Value::try_from(Config::default())
+            .expect("Config::default() must serialize to TOML value");
+        assert_eq!(template_val, default_val);
     }
 
     #[test]

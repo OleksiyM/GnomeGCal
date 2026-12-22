@@ -47,6 +47,7 @@ Created automatically on first launch (existing v2 configs remain compatible):
 autostart = true
 
 # Forward Google Calendar web notifications to GNOME desktop notifications
+# Note: notifications only arrive while WebView is alive (not during deep sleep).
 notifications_enabled = false
 
 [performance]
@@ -59,7 +60,7 @@ sleep_timeout_minutes = 5
 # Memory pressure ceiling for WebKit processes in MB
 memory_limit_mb = 256
 
-# Disk cache ceiling for ~/.cache/gnome-gcal/cache in MB (checked on cold start)
+# Disk cache ceiling for ~/.cache/gnome-gcal/cache in MB (checked on cold start; 0 = unlimited)
 cache_limit_mb = 150
 
 [window]
