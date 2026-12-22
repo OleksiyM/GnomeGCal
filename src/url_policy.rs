@@ -44,6 +44,20 @@ pub fn is_trusted_google_data_domain(domain: &str) -> bool {
         .any(|suffix| lower == *suffix || lower.ends_with(&format!(".{suffix}")))
 }
 
+pub const NOTIFICATION_ALLOWED_ORIGINS: &[&str] = &[
+    "https://calendar.google.com",
+    "https://tasks.google.com",
+];
+
+pub fn is_notification_allowed_origin(protocol: Option<&str>, host: Option<&str>) -> bool {
+    let (Some(proto), Some(h)) = (protocol, host) else {
+        return false;
+    };
+    proto.eq_ignore_ascii_case("https")
+        && (h.eq_ignore_ascii_case("calendar.google.com")
+            || h.eq_ignore_ascii_case("tasks.google.com"))
+}
+
 pub fn is_restorable_workspace_uri(uri: &str) -> bool {
     let Ok(parsed) = glib::Uri::parse(uri, glib::UriFlags::NONE) else {
         return false;
@@ -218,5 +232,34 @@ mod tests {
             classify_new_window("mailto:alex@example.com"),
             UrlAction::OpenExternal("mailto:alex@example.com".to_string())
         );
+    }
+
+    #[test]
+    fn notification_origin_policy_allows_only_https_calendar_and_tasks() {
+        assert!(is_notification_allowed_origin(
+            Some("https"),
+            Some("calendar.google.com")
+        ));
+        assert!(is_notification_allowed_origin(
+            Some("HTTPS"),
+            Some("TASKS.GOOGLE.COM")
+        ));
+        assert!(!is_notification_allowed_origin(
+            Some("http"),
+            Some("calendar.google.com")
+        ));
+        assert!(!is_notification_allowed_origin(
+            Some("https"),
+            Some("evil.com")
+        ));
+        assert!(!is_notification_allowed_origin(
+            Some("https"),
+            Some("keep.google.com")
+        ));
+        assert!(!is_notification_allowed_origin(
+            None,
+            Some("calendar.google.com")
+        ));
+        assert!(!is_notification_allowed_origin(Some("https"), None));
     }
 }

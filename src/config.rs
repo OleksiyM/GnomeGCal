@@ -96,7 +96,8 @@ pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# =================================
 autostart = true
 
 # Forward Google Calendar web notifications to GNOME desktop notifications
-# Note: notifications only arrive while WebView is alive (not during deep sleep).
+# Note: for reliable background alerts in the tray, set deep_sleep_enabled = false
+# (deep sleep terminates WebKit, so web notifications cannot fire while asleep).
 notifications_enabled = false
 
 [performance]

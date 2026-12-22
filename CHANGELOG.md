@@ -5,6 +5,15 @@ All notable changes to **GnomeGCal** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2026-12-22
+
+### Fixed
+- **Desktop Notifications (`notifications_enabled = true`)**: Pre-seed WebKitGTK notification permissions (`initialize_notification_permissions` and `query-permission-state`) for `https://calendar.google.com` and `https://tasks.google.com`, assign unique notification IDs (`tag`/`id`), and focus the GnomeGCal window when clicking a GNOME notification banner (`app.show-window`).
+- **Phantom GNOME MPRIS Media Player Widget**: Disabled HTML5 media playback, `MediaSession`/`MediaPlayback`/`WebCodecsAudio` WebKit features, autoplay (`AutoplayPolicy::Deny`), muted the `WebView`, and added a safe DOM media guard so Google Calendar notification chimes no longer spawn a stuck `org.mpris.MediaPlayer2` player card in the GNOME notification shade.
+
+### Changed
+- **Documentation & Config Template**: Added a dedicated *Desktop Notifications* section in `README.md` covering Google Calendar setup, Deep Sleep interaction, and Wayland vs X11 minimize behavior, and clarified `notifications_enabled` and `cache_limit_mb` comments in `DEFAULT_CONFIG_TEMPLATE`.
+
 ## [3.0.0] - 2026-11-26
 
 ### Changed

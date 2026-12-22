@@ -16,15 +16,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use tray::{TrayCallbacks, TrayHandle};
 use url_policy::{
-    classify_main_navigation, classify_new_window, is_restorable_workspace_uri,
-    is_trusted_google_data_domain, UrlAction,
+    classify_main_navigation, classify_new_window, is_notification_allowed_origin,
+    is_restorable_workspace_uri, is_trusted_google_data_domain, UrlAction,
+    NOTIFICATION_ALLOWED_ORIGINS,
 };
 use webkit6::prelude::*;
 use webkit6::{
-    HardwareAccelerationPolicy, MemoryPressureSettings, NetworkSession,
-    NotificationPermissionRequest, PolicyDecisionType, Settings, UserContentInjectedFrames,
-    UserContentManager, UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet,
-    WebContext, WebProcessTerminationReason, WebView, WebsiteDataTypes,
+    AutoplayPolicy, HardwareAccelerationPolicy, MemoryPressureSettings, NetworkSession,
+    NotificationPermissionRequest, PermissionState, PolicyDecisionType, SecurityOrigin, Settings,
+    UserContentInjectedFrames, UserContentManager, UserScript, UserScriptInjectionTime,
+    UserStyleLevel, UserStyleSheet, WebContext, WebProcessTerminationReason, WebView,
+    WebsiteDataTypes, WebsitePolicies,
 };
 
 struct WebKitEnv {
@@ -469,6 +471,22 @@ impl AppController {
             .memory_pressure_settings(&mem_settings)
             .build();
 
+        let notifications_enabled = self.cfg.general.notifications_enabled;
+        let apply_notification_permissions = move |ctx: &WebContext| {
+            let origins: Vec<SecurityOrigin> = NOTIFICATION_ALLOWED_ORIGINS
+                .iter()
+                .map(|uri| SecurityOrigin::for_uri(uri))
+                .collect();
+            let refs: Vec<&SecurityOrigin> = origins.iter().collect();
+            if notifications_enabled {
+                ctx.initialize_notification_permissions(&refs, &[]);
+            } else {
+                ctx.initialize_notification_permissions(&[], &refs);
+            }
+        };
+        apply_notification_permissions(&web_context);
+        web_context.connect_initialize_notification_permissions(apply_notification_permissions);
+
         let user_agent = if self.cfg.window.user_agent.trim().is_empty() {
             config::default_user_agent()
         } else {
@@ -479,6 +497,10 @@ impl AppController {
             .enable_developer_extras(cfg!(debug_assertions))
             .enable_javascript(true)
             .enable_back_forward_navigation_gestures(false)
+            .enable_media(false)
+            .enable_mediasource(false)
+            .enable_media_capabilities(false)
+            .enable_encrypted_media(false)
             .enable_media_stream(false)
             .enable_webrtc(false)
             .enable_webaudio(false)
@@ -486,6 +508,24 @@ impl AppController {
             .hardware_acceleration_policy(HardwareAccelerationPolicy::Always)
             .user_agent(&user_agent)
             .build();
+
+        if let Some(features) = Settings::all_features() {
+            for i in 0..features.length() {
+                if let Some(feature) = features.get(i)
+                    && matches!(
+                        feature.identifier().as_deref(),
+                        Some(
+                            "MediaSession"
+                                | "MediaSessionExtendedActions"
+                                | "MediaPlayback"
+                                | "WebCodecsAudio"
+                        )
+                    )
+                {
+                    settings.set_feature_enabled(&feature, false);
+                }
+            }
+        }
 
         *self.webkit_env.borrow_mut() = Some(WebKitEnv {
             network_session,
@@ -506,14 +546,20 @@ impl AppController {
             return;
         };
 
+        let website_policies = WebsitePolicies::builder()
+            .autoplay(AutoplayPolicy::Deny)
+            .build();
+
         let wv = WebView::builder()
             .web_context(&env.web_context)
             .network_session(&env.network_session)
             .user_content_manager(&env.content_manager)
             .settings(&env.settings)
+            .website_policies(&website_policies)
             .vexpand(true)
             .hexpand(true)
             .build();
+        wv.set_is_muted(true);
 
         let is_dark = adw::StyleManager::default().is_dark();
         set_webview_bg(&wv, is_dark);
@@ -531,15 +577,36 @@ impl AppController {
             true
         });
 
+        wv.connect_query_permission_state(move |_, query| {
+            if query.name().as_deref() == Some("notifications") {
+                let origin_allowed = query.security_origin().is_some_and(|origin| {
+                    is_notification_allowed_origin(
+                        origin.protocol().as_deref(),
+                        origin.host().as_deref(),
+                    )
+                });
+                let state = if notifications_enabled && origin_allowed {
+                    PermissionState::Granted
+                } else {
+                    PermissionState::Denied
+                };
+                query.finish(state);
+                return true;
+            }
+            false
+        });
+
         let app_notif = self.app.clone();
         let weak_notif = Rc::downgrade(self);
         wv.connect_show_notification(move |_, notification| {
             if !notifications_enabled {
-                return false;
+                notification.close();
+                return true;
             }
             let title = notification
                 .title()
                 .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Google Calendar".to_string());
             let gio_notif = gio::Notification::new(&title);
             if let Some(body) = notification.body()
@@ -547,7 +614,12 @@ impl AppController {
             {
                 gio_notif.set_body(Some(body.as_str()));
             }
-            app_notif.send_notification(Some("gcal-web-notification"), &gio_notif);
+            gio_notif.set_default_action("app.show-window");
+            let notif_id = match notification.tag().filter(|t| !t.is_empty()) {
+                Some(tag) => format!("gcal-web-tag-{tag}"),
+                None => format!("gcal-web-{}", notification.id()),
+            };
+            app_notif.send_notification(Some(&notif_id), &gio_notif);
             if let Some(c) = weak_notif.upgrade() {
                 c.refresh_tray_day();
             }
@@ -763,6 +835,17 @@ fn setup_actions(ctrl: &Rc<AppController>) {
     ctrl.app.add_action(&act_reload);
     ctrl.app
         .set_accels_for_action("app.reload", &["<Primary>r", "F5"]);
+
+    let act_show_window = gio::SimpleAction::new("show-window", None);
+    {
+        let weak = Rc::downgrade(ctrl);
+        act_show_window.connect_activate(move |_, _| {
+            if let Some(c) = weak.upgrade() {
+                c.show_and_focus();
+            }
+        });
+    }
+    ctrl.app.add_action(&act_show_window);
 }
 
 fn setup_window_hooks(ctrl: &Rc<AppController>) {
@@ -1010,6 +1093,124 @@ fn update_calendar_theme(content_manager: &UserContentManager, is_dark: bool) {
         &[],
     );
     content_manager.add_script(&script);
+
+    let js_disable_media = r#"
+        (function() {
+            try {
+                var proto = typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.prototype : null;
+                var mutedDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'muted') : null;
+                var origMutedSet = mutedDesc && mutedDesc.set ? mutedDesc.set : null;
+                var origPause = proto && proto.pause ? proto.pause : null;
+                var origSetAttr = Element.prototype.setAttribute;
+                var origRemoveAttr = Element.prototype.removeAttribute;
+
+                function silenceMedia(el) {
+                    try {
+                        if (origMutedSet) origMutedSet.call(el, true);
+                        origRemoveAttr.call(el, 'src');
+                        origRemoveAttr.call(el, 'autoplay');
+                        if (origPause) origPause.call(el);
+                    } catch (_) {}
+                }
+
+                if (proto) {
+                    proto.play = function() { return Promise.resolve(); };
+                    proto.pause = function() {};
+                    proto.load = function() {};
+                    proto.canPlayType = function() { return ''; };
+                    Object.defineProperty(proto, 'src', {
+                        get: function() { return ''; },
+                        set: function() {},
+                        configurable: true
+                    });
+                    Object.defineProperty(proto, 'autoplay', {
+                        get: function() { return false; },
+                        set: function() {},
+                        configurable: true
+                    });
+                    Object.defineProperty(proto, 'muted', {
+                        get: function() { return true; },
+                        set: function() {},
+                        configurable: true
+                    });
+                }
+
+                if (typeof HTMLSourceElement !== 'undefined' && HTMLSourceElement.prototype) {
+                    Object.defineProperty(HTMLSourceElement.prototype, 'src', {
+                        get: function() { return ''; },
+                        set: function() {},
+                        configurable: true
+                    });
+                }
+
+                if (typeof window.Audio === 'function') {
+                    var OrigAudio = window.Audio;
+                    var AudioStub = function() {
+                        var el = new OrigAudio();
+                        silenceMedia(el);
+                        return el;
+                    };
+                    AudioStub.prototype = OrigAudio.prototype;
+                    window.Audio = AudioStub;
+                }
+
+                var origCreateElement = Document.prototype.createElement;
+                Document.prototype.createElement = function(tagName, options) {
+                    var el = origCreateElement.call(this, tagName, options);
+                    if (typeof tagName === 'string') {
+                        var lower = tagName.toLowerCase();
+                        if (lower === 'audio' || lower === 'video') {
+                            silenceMedia(el);
+                        }
+                    }
+                    return el;
+                };
+
+                Element.prototype.setAttribute = function(name, value) {
+                    if (typeof name === 'string') {
+                        var lower = name.toLowerCase();
+                        if (proto && this instanceof HTMLMediaElement && (lower === 'src' || lower === 'autoplay')) {
+                            return;
+                        }
+                        if (typeof HTMLSourceElement !== 'undefined' && this instanceof HTMLSourceElement && lower === 'src') {
+                            return;
+                        }
+                    }
+                    return origSetAttr.call(this, name, value);
+                };
+
+                Element.prototype.removeAttribute = function(name) {
+                    if (typeof name === 'string' && proto && this instanceof HTMLMediaElement && name.toLowerCase() === 'muted') {
+                        return;
+                    }
+                    return origRemoveAttr.call(this, name);
+                };
+
+                window.addEventListener('loadstart', function(e) {
+                    if (proto && e.target instanceof HTMLMediaElement) {
+                        silenceMedia(e.target);
+                    }
+                }, true);
+
+                if ('mediaSession' in navigator) {
+                    try {
+                        Object.defineProperty(navigator, 'mediaSession', {
+                            get: function() { return undefined; },
+                            configurable: true
+                        });
+                    } catch (_) {}
+                }
+            } catch (_) {}
+        })();
+    "#;
+    let media_script = UserScript::new(
+        js_disable_media,
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    content_manager.add_script(&media_script);
 }
 
 fn dir_size_bytes(path: &Path) -> u64 {
